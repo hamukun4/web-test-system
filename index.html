@@ -145,20 +145,38 @@ $("loginForm").addEventListener("submit",async e=>{
     email=enteredId==="admin"?ADMIN_EMAIL:enteredId+"@example.com";
   }
   try{
-    const credential=await signInWithEmailAndPassword(auth,email,pass);
-    const signedEmail=(credential.user.email||"").toLowerCase();
-    const isAdmin=signedEmail===ADMIN_EMAIL.toLowerCase();
-    currentUser={id:isAdmin?"admin":enteredId.includes("@")?enteredId.split("@")[0]:enteredId,role:isAdmin?"admin":"student",uid:credential.user.uid,email:signedEmail};
-    $("headerUser").textContent=isAdmin?"管理者："+signedEmail:"受験者："+currentUser.id;
-    if(isAdmin){
-      show("adminScreen");
-      await refreshAdmin();
-    }else{
-      await loadQuestions();
-      $("welcome").textContent=currentUser.id+" さん";
-      $("testInfo").textContent=`全${questions.length}問／制限時間20分`;
-      show("introScreen");
-    }
+const credential = await signInWithEmailAndPassword(auth, email, pass);
+
+const signedEmail = (credential.user.email || "").toLowerCase();
+
+console.log("入力ID:", enteredId);
+console.log("認証メール:", signedEmail);
+console.log("管理者メール:", ADMIN_EMAIL);
+console.log("管理者判定:", signedEmail === ADMIN_EMAIL.toLowerCase());
+
+const isAdmin = signedEmail === ADMIN_EMAIL.toLowerCase();
+
+// ログインユーザー情報を設定
+currentUser = {
+  id: isAdmin ? "admin" : enteredId.includes("@") ? enteredId.split("@")[0] : enteredId,
+  role: isAdmin ? "admin" : "student",
+  uid: credential.user.uid,
+  email: signedEmail
+};
+
+$("headerUser").textContent = isAdmin
+  ? "管理者：" + signedEmail
+  : "受験者：" + currentUser.id;
+
+if (isAdmin) {
+  show("adminScreen");
+  await refreshAdmin();
+} else {
+  await loadQuestions();
+  $("welcome").textContent = currentUser.id + " さん";
+  $("testInfo").textContent = `全${questions.length}問／制限時間20分`;
+  show("introScreen");
+}
   }catch(error){
     console.error(error);
    $("loginError").textContent =
