@@ -39,7 +39,7 @@ button.secondary{background:#e8eef6;color:#24364b}button.danger{background:#b423
 <label>ログインID</label><input id="loginId" type="text" autocomplete="username" required placeholder="ログインID">
 <label>パスワード</label><input id="loginPass" type="password" autocomplete="current-password" required placeholder="パスワード">
 <button class="full">ログイン</button></form><p id="loginError" style="color:#b42318" role="alert"></p>
-<div class="hint"><b>デモ用アカウント</b><br>受験者：student01 / test1234<br>管理者：admin / admin1234</div>
+<div class="hint">管理者は登録済みのメールアドレスでログインしてください。<br>受験者は登録時のログインIDでログインできます。</div>
 </section>
 
 <section id="adminScreen" class="hidden">
@@ -57,9 +57,7 @@ button.secondary{background:#e8eef6;color:#24364b}button.danger{background:#b423
 <div id="questionList"></div>
 </section>
 <section id="usersTab" class="card hidden">
-<h2>受験者アカウント管理</h2><p class="small">新しい受験者のログインIDとパスワードを登録します。</p>
-<div class="grid2"><div><label>ログインID</label><input id="newUserId" type="text" placeholder="例：student02"></div><div><label>パスワード</label><input id="newUserPass" type="text" placeholder="パスワード"></div></div>
-<button id="addUser" style="margin-top:14px">受験者を追加</button><div id="userList"></div>
+<h2>受験者アカウント管理</h2><p class="small">受験者アカウントはFirebase Authenticationで作成します。この画面にはパスワードを保存しません。</p><div class="hint">受験者を追加する場合は、FirebaseコンソールのAuthentication → Users → ユーザーを追加から登録してください。<br>メール欄には「ログインID@example.com」を入力します。例：student02@example.com<br>受験者には、ログインIDと設定したパスワードを伝えてください。</div><div id="userList"></div>
 </section>
 <section id="resultsTab" class="card hidden">
 <h2>成績・提出物</h2><p class="small">提出された回答を確認できます。記述・手書き問題は管理者が内容を見て採点してください。</p><div id="resultList"></div>
@@ -80,61 +78,202 @@ button.secondary{background:#e8eef6;color:#24364b}button.danger{background:#b423
 </section>
 <section id="resultScreen" class="card hidden"><h1>提出が完了しました</h1><p id="scoreText" class="sub"></p><div id="resultDetails"></div><button id="backLoginBtn" class="secondary">ログイン画面へ戻る</button></section>
 </main>
-<script>
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js";
+import { getAuth, signInWithEmailAndPassword, signOut } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-auth.js";
+import {
+  getFirestore, collection, getDocs, doc, setDoc, deleteDoc,
+  addDoc, serverTimestamp
+} from "https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyDI7CAms2MNuFarHVA2spSqkFI3zNiPCTI",
+  authDomain: "testjousiki.firebaseapp.com",
+  projectId: "testjousiki",
+  storageBucket: "testjousiki.firebasestorage.app",
+  messagingSenderId: "382962867850",
+  appId: "1:382962867850:web:9dd8804afd8e3218871773",
+  measurementId: "G-8WK4QEQEH7"
+};
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const ADMIN_EMAIL = "humukun4@gmail.com";
 const $=id=>document.getElementById(id);
 const DEFAULT_QUESTIONS=[
 {id:1,type:"選択問題",text:"HTMLは何を作成するために使われる言語ですか？",choices:["Webページの構造","画像編集専用の画像","表計算ソフト"],correct:0},
 {id:2,type:"記述問題",text:"CSSの役割を、簡単に説明してください。"},
 {id:3,type:"手書き問題",text:"次の計算を解き、途中式も書いてください。　2x + 5 = 15"}
 ];
-const read=(key,fallback)=>{try{const v=localStorage.getItem(key);return v?JSON.parse(v):fallback}catch(e){return fallback}};
-const write=(key,value)=>localStorage.setItem(key,JSON.stringify(value));
-let users=read("wt_users",[{id:"student01",pass:"test1234",role:"student"}]);
-let questions=read("wt_questions",DEFAULT_QUESTIONS);
-let results=read("wt_results",[]);
+let users=[],questions=DEFAULT_QUESTIONS.map(q=>({...q})),results=[];
 let currentUser=null,answers=[],current=0,remaining=1200,timerId=null,submitted=false,canvas,ctx,drawing=false,lastPoint=null;
-function persist(){write("wt_users",users);write("wt_questions",questions);write("wt_results",results)}
+
 function show(id){["loginScreen","adminScreen","introScreen","testScreen","resultScreen"].forEach(x=>$(x).classList.toggle("hidden",x!==id))}
 function escapeHTML(s){return String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
-$("loginForm").addEventListener("submit",e=>{e.preventDefault();const id=$("loginId").value.trim(),pass=$("loginPass").value;
-if(id==="admin"&&pass==="admin1234"){currentUser={id:"admin",role:"admin"};$("headerUser").textContent="管理者：admin";show("adminScreen");renderAdmin()}
-else{const u=users.find(x=>x.id===id&&x.pass===pass);if(u){currentUser=u;$("headerUser").textContent="受験者："+id;$("welcome").textContent=id+" さん";$("testInfo").textContent=`全${questions.length}問／制限時間20分`;$("loginError").textContent="";show("introScreen")}else{$("loginError").textContent="IDまたはパスワードが正しくありません。"}}});
-function logout(){clearInterval(timerId);currentUser=null;$("headerUser").textContent="";$("loginPass").value="";show("loginScreen")}
-$("adminLogout").onclick=logout;$("studentLogout").onclick=logout;$("backLoginBtn").onclick=logout;
-document.querySelectorAll("[data-tab]").forEach(b=>b.onclick=()=>{document.querySelectorAll("[data-tab]").forEach(x=>{x.classList.toggle("active",x===b);x.classList.toggle("secondary",x!==b)});["questionsTab","usersTab","resultsTab"].forEach(id=>$(id).classList.toggle("hidden",id!==b.dataset.tab));});
-$("newType").onchange=()=> $("choiceFields").classList.toggle("hidden",$("newType").value!=="選択問題");
-$("addQuestion").onclick=()=>{
-const type=$("newType").value,text=$("newText").value.trim();if(!text){alert("問題文を入力してください。");return}
-const q={id:Date.now(),type,text};
-if(type==="選択問題"){const choices=$("newChoices").value.split("\n").map(x=>x.trim()).filter(Boolean),correct=Number($("newCorrect").value)-1;if(choices.length<2||correct<0||correct>=choices.length){alert("選択肢を2つ以上入力し、正解番号を正しく指定してください。");return}q.choices=choices;q.correct=correct}
-questions.push(q);persist();$("newText").value="";$("newChoices").value="";renderAdmin();alert("問題を追加しました。");
-};
-$("resetQuestions").onclick=()=>{if(confirm("問題を初期状態に戻しますか？")){questions=DEFAULT_QUESTIONS.map(q=>({...q,choices:q.choices?[...q.choices]:undefined}));persist();renderAdmin()}};
-function renderAdmin(){ $("questionList").innerHTML="<h3 style='margin-top:22px'>登録済み問題（"+questions.length+"問）</h3>"+questions.map((q,i)=>`<div class="item"><div class="row"><b>${i+1}. ${escapeHTML(q.type)}</b><button class="danger" data-del-q="${q.id}" style="margin-left:auto">削除</button></div><p>${escapeHTML(q.text)}</p>${q.choices?`<p class="small">選択肢：${q.choices.map(escapeHTML).join(" / ")}（正解：${q.correct+1}）</p>`:""}</div>`).join("");
-document.querySelectorAll("[data-del-q]").forEach(b=>b.onclick=()=>{if(confirm("この問題を削除しますか？")){questions=questions.filter(q=>q.id!==Number(b.dataset.delQ));persist();renderAdmin()}});renderUsers();renderResults();}
-$("addUser").onclick=()=>{const id=$("newUserId").value.trim(),pass=$("newUserPass").value;if(!id||!pass){alert("IDとパスワードを入力してください。");return}if(id==="admin"||users.some(u=>u.id===id)){alert("そのIDは使用できません。");return}users.push({id,pass,role:"student"});persist();$("newUserId").value="";$("newUserPass").value="";renderUsers();alert("受験者を登録しました。")};
-function renderUsers(){$("userList").innerHTML="<h3 style='margin-top:22px'>登録済み受験者</h3>"+(users.length?users.map(u=>`<div class="item row"><span><b>${escapeHTML(u.id)}</b><span class="small">　受験者</span></span><button class="danger" data-del-u="${escapeHTML(u.id)}" style="margin-left:auto">削除</button></div>`).join(""):"<p>受験者はまだ登録されていません。</p>");document.querySelectorAll("[data-del-u]").forEach(b=>b.onclick=()=>{if(confirm(b.dataset.delU+" を削除しますか？")){users=users.filter(u=>u.id!==b.dataset.delU);persist();renderUsers()}})}
-function renderResults(){
-const box=$("resultList");
-if(!results.length){box.innerHTML="<p>まだ提出されたテストはありません。</p>";return;}
-box.innerHTML=results.slice().reverse().map((r,idx)=>{
-const answerHtml=r.answers.map((a,i)=>{
-const content=a.type==="手書き問題"?(a.value?`<img src="${a.value}" alt="手書き回答">`:"未回答"):escapeHTML(a.display||"未回答");
-return `<div class="result-row"><b>${i+1}. ${escapeHTML(a.type)}</b><p>${content}</p></div>`;
-}).join("");
-return `<div class="item"><b>${escapeHTML(r.user)}　${escapeHTML(r.date)}</b><p>選択問題の得点：${r.score}点 / ${r.choiceTotal}点</p><div class="small">提出番号：${results.length-idx}</div>${answerHtml}</div>`;
-}).join("");
+
+async function loadQuestions(){
+  const snap=await getDocs(collection(db,"questions"));
+  questions=snap.docs.map(d=>({...d.data(),id:d.id}));
+  if(questions.length===0 && currentUser?.role==="admin"){
+    for(const q of DEFAULT_QUESTIONS){
+      await setDoc(doc(db,"questions",String(q.id)),q);
+    }
+    questions=DEFAULT_QUESTIONS.map(q=>({...q,id:String(q.id)}));
+  }
 }
-$("startBtn").onclick=()=>{if(!questions.length){alert("テスト問題が登録されていません。管理者に連絡してください。");return}answers=questions.map(()=>({value:"",display:""}));current=0;remaining=1200;submitted=false;show("testScreen");renderQuestion();startTimer()};
+async function loadResults(){
+  const snap=await getDocs(collection(db,"results"));
+  results=snap.docs.map(d=>({...d.data(),id:d.id}));
+}
+async function saveQuestion(q){
+  const id=String(q.id);
+  await setDoc(doc(db,"questions",id),{...q,id});
+}
+async function refreshAdmin(){
+  await loadQuestions();
+  await loadResults();
+  renderAdmin();
+}
+
+$("loginForm").addEventListener("submit",async e=>{
+  e.preventDefault();
+  const enteredId=$("loginId").value.trim();
+  const pass=$("loginPass").value;
+  $("loginError").textContent="";
+  let email=enteredId;
+  if(!enteredId.includes("@")){
+    email=enteredId==="admin"?ADMIN_EMAIL:enteredId+"@example.com";
+  }
+  try{
+    const credential=await signInWithEmailAndPassword(auth,email,pass);
+    const signedEmail=(credential.user.email||"").toLowerCase();
+    const isAdmin=signedEmail===ADMIN_EMAIL.toLowerCase();
+    currentUser={id:isAdmin?"admin":enteredId.includes("@")?enteredId.split("@")[0]:enteredId,role:isAdmin?"admin":"student",uid:credential.user.uid,email:signedEmail};
+    $("headerUser").textContent=isAdmin?"管理者："+signedEmail:"受験者："+currentUser.id;
+    if(isAdmin){
+      show("adminScreen");
+      await refreshAdmin();
+    }else{
+      await loadQuestions();
+      $("welcome").textContent=currentUser.id+" さん";
+      $("testInfo").textContent=`全${questions.length}問／制限時間20分`;
+      show("introScreen");
+    }
+  }catch(error){
+    console.error(error);
+    $("loginError").textContent="ログインできませんでした。ログインID・パスワード、Firebaseの登録内容を確認してください。";
+  }
+});
+
+async function logout(){
+  clearInterval(timerId);
+  try{await signOut(auth);}catch(e){console.error(e);}
+  currentUser=null;
+  $("headerUser").textContent="";
+  $("loginPass").value="";
+  show("loginScreen");
+}
+$("adminLogout").onclick=logout;
+$("studentLogout").onclick=logout;
+$("backLoginBtn").onclick=logout;
+
+document.querySelectorAll("[data-tab]").forEach(b=>b.onclick=()=>{
+  document.querySelectorAll("[data-tab]").forEach(x=>{x.classList.toggle("active",x===b);x.classList.toggle("secondary",x!==b)});
+  ["questionsTab","usersTab","resultsTab"].forEach(id=>$(id).classList.toggle("hidden",id!==b.dataset.tab));
+});
+
+$("newType").onchange=()=> $("choiceFields").classList.toggle("hidden",$("newType").value!=="選択問題");
+
+$("addQuestion").onclick=async()=>{
+  const type=$("newType").value,text=$("newText").value.trim();
+  if(!text){alert("問題文を入力してください。");return;}
+  const q={id:String(Date.now()),type,text};
+  if(type==="選択問題"){
+    const choices=$("newChoices").value.split("\n").map(x=>x.trim()).filter(Boolean);
+    const correct=Number($("newCorrect").value)-1;
+    if(choices.length<2||correct<0||correct>=choices.length){alert("選択肢を2つ以上入力し、正解番号を正しく指定してください。");return;}
+    q.choices=choices;q.correct=correct;
+  }
+  try{
+    await saveQuestion(q);
+    questions.push(q);
+    $("newText").value="";$("newChoices").value="";
+    renderAdmin();
+    alert("問題を追加しました。");
+  }catch(error){console.error(error);alert("問題を保存できませんでした。Firestoreのルールを確認してください。");}
+};
+
+$("resetQuestions").onclick=async()=>{
+  if(!confirm("問題を初期状態に戻しますか？"))return;
+  try{
+    const snap=await getDocs(collection(db,"questions"));
+    for(const d of snap.docs)await deleteDoc(doc(db,"questions",d.id));
+    for(const q of DEFAULT_QUESTIONS)await setDoc(doc(db,"questions",String(q.id)),q);
+    await loadQuestions();renderAdmin();
+  }catch(error){console.error(error);alert("初期化できませんでした。Firestoreのルールを確認してください。");}
+};
+
+function renderAdmin(){
+  $("questionList").innerHTML="<h3 style='margin-top:22px'>登録済み問題（"+questions.length+"問）</h3>"+questions.map((q,i)=>`<div class="item"><div class="row"><b>${i+1}. ${escapeHTML(q.type)}</b><button class="danger" data-del-q="${escapeHTML(q.id)}" style="margin-left:auto">削除</button></div><p>${escapeHTML(q.text)}</p>${q.choices?`<p class="small">選択肢：${q.choices.map(escapeHTML).join(" / ")}（正解：${q.correct+1}）</p>`:""}</div>`).join("");
+  document.querySelectorAll("[data-del-q]").forEach(b=>b.onclick=async()=>{
+    if(!confirm("この問題を削除しますか？"))return;
+    try{await deleteDoc(doc(db,"questions",b.dataset.delQ));questions=questions.filter(q=>String(q.id)!==b.dataset.delQ);renderAdmin();}
+    catch(error){console.error(error);alert("削除できませんでした。Firestoreのルールを確認してください。");}
+  });
+  $("userList").innerHTML="<p class='small'>Firebase Authenticationに登録した受験者アカウントを使用します。パスワードはこの画面やデータベースには保存しません。</p>";
+  renderResults();
+}
+
+function renderResults(){
+  const box=$("resultList");
+  if(!results.length){box.innerHTML="<p>まだ提出されたテストはありません。</p>";return;}
+  box.innerHTML=results.slice().reverse().map((r,idx)=>{
+    const answerHtml=(r.answers||[]).map((a,i)=>{
+      const content=a.type==="手書き問題"?(a.value?`<img src="${a.value}" alt="手書き回答">`:"未回答"):escapeHTML(a.display||"未回答");
+      return `<div class="result-row"><b>${i+1}. ${escapeHTML(a.type)}</b><p>${content}</p></div>`;
+    }).join("");
+    return `<div class="item"><b>${escapeHTML(r.user||"受験者")}　${escapeHTML(r.date||"")}</b><p>選択問題の得点：${r.score}点 / ${r.choiceTotal}点</p><div class="small">提出番号：${results.length-idx}</div>${answerHtml}</div>`;
+  }).join("");
+}
+
+$("startBtn").onclick=()=>{
+  if(!questions.length){alert("テスト問題が登録されていません。管理者に連絡してください。");return;}
+  answers=questions.map(()=>({value:"",display:""}));current=0;remaining=1200;submitted=false;show("testScreen");renderQuestion();startTimer();
+};
 function startTimer(){clearInterval(timerId);updateTimer();timerId=setInterval(()=>{remaining--;updateTimer();if(remaining<=0){clearInterval(timerId);finishTest(true)}},1000)}
 function updateTimer(){$("timer").textContent=String(Math.floor(remaining/60)).padStart(2,"0")+":"+String(remaining%60).padStart(2,"0")}
 function answered(i){return answers[i]&&String(answers[i].value).trim()!==""}
 function renderQuestion(){const q=questions[current];$("typePill").textContent=q.type;$("questionCount").textContent=`問題 ${current+1} / ${questions.length}`;$("questionTitle").textContent=`第${current+1}問`;$("questionText").textContent=q.text;$("progressBar").style.width=((current+1)/questions.length*100)+"%";$("prevBtn").disabled=current===0;$("nextBtn").disabled=current===questions.length-1;const area=$("answerArea");area.innerHTML="";
 if(q.type==="選択問題"){const wrap=document.createElement("div");wrap.className="choices";q.choices.forEach((choice,i)=>{const label=document.createElement("label");label.className="choice";const radio=document.createElement("input");radio.type="radio";radio.name="choice";radio.checked=String(answers[current].value)===String(i);radio.onchange=()=>{answers[current]={value:i,display:choice};renderNav()};label.append(radio,document.createTextNode(choice));wrap.append(label)});area.append(wrap)}
 else if(q.type==="記述問題"){const ta=document.createElement("textarea");ta.placeholder="ここに回答を入力してください";ta.value=answers[current].value;ta.oninput=()=>{answers[current]={value:ta.value,display:ta.value};renderNav()};area.append(ta)}
-else{const toolbar=document.createElement("div");toolbar.className="toolbar";toolbar.innerHTML='<button type="button" id="penBtn" class="secondary">ペン</button><button type="button" id="eraserBtn" class="secondary">消しゴム</button><label>色 <input type="color" id="penColor" value="#111827"></label><label>太さ <input type="range" id="penSize" min="1" max="18" value="3"></label><button type="button" id="clearCanvas" class="danger">全消去</button>';const wrap=document.createElement("div");wrap.className="canvas-wrap";canvas=document.createElement("canvas");canvas.width=1200;canvas.height=620;wrap.append(canvas);area.append(toolbar,wrap);ctx=canvas.getContext("2d");ctx.lineCap="round";ctx.lineJoin="round";if(answers[current].value){const img=new Image();img.onload=()=>ctx.drawImage(img,0,0);img.src=answers[current].value}let mode="pen";$("penBtn").onclick=()=>mode="pen";$("eraserBtn").onclick=()=>mode="eraser";$("clearCanvas").onclick=()=>{if(confirm("手書き回答をすべて消しますか？")){ctx.clearRect(0,0,canvas.width,canvas.height);answers[current]={value:"",display:""};renderNav()}};const point=e=>{const r=canvas.getBoundingClientRect();return{x:(e.clientX-r.left)*canvas.width/r.width,y:(e.clientY-r.top)*canvas.height/r.height}};canvas.onpointerdown=e=>{drawing=true;lastPoint=point(e);canvas.setPointerCapture(e.pointerId)};canvas.onpointermove=e=>{if(!drawing)return;const p=point(e);ctx.beginPath();ctx.moveTo(lastPoint.x,lastPoint.y);ctx.lineTo(p.x,p.y);ctx.strokeStyle=mode==="eraser"?"#ffffff":$("penColor").value;ctx.lineWidth=mode==="eraser"?Number($("penSize").value)*7:Number($("penSize").value);ctx.stroke();lastPoint=p;answers[current]={value:canvas.toDataURL("image/png"),display:"手書き回答あり"};renderNav()};const stop=()=>{drawing=false;lastPoint=null};canvas.onpointerup=stop;canvas.onpointercancel=stop}
+else{const toolbar=document.createElement("div");toolbar.className="toolbar";toolbar.innerHTML='<button type="button" id="penBtn" class="secondary">ペン</button><button type="button" id="eraserBtn" class="secondary">消しゴム</button><label>色 <input type="color" id="penColor" value="#111827"></label><label>太さ <input type="range" id="penSize" min="1" max="18" value="3"></label><button type="button" id="clearCanvas" class="danger">全消去</button>';const wrap=document.createElement("div");wrap.className="canvas-wrap";canvas=document.createElement("canvas");canvas.width=1200;canvas.height=620;wrap.append(canvas);area.append(toolbar,wrap);ctx=canvas.getContext("2d");ctx.lineCap="round";ctx.lineJoin="round";if(answers[current].value){const img=new Image();img.onload=()=>ctx.drawImage(img,0,0);img.src=answers[current].value}let mode="pen";$("penBtn").onclick=()=>mode="pen";$("eraserBtn").onclick=()=>mode="eraser";$("clearCanvas").onclick=()=>{if(confirm("手書き回答をすべて消しますか？")){ctx.clearRect(0,0,canvas.width,canvas.height);answers[current]={value:"",display:""};renderNav()}};const point=e=>{const r=canvas.getBoundingClientRect();return{x:(e.clientX-r.left)*canvas.width/r.width,y:(e.clientY-r.top)*canvas.height/r.height}};canvas.onpointerdown=e=>{drawing=true;lastPoint=point(e);canvas.setPointerCapture(e.pointerId)};canvas.onpointermove=e=>{if(!drawing)return;const p=point(e);ctx.beginPath();ctx.moveTo(lastPoint.x,lastPoint.y);ctx.lineTo(p.x,p.y);ctx.strokeStyle=mode==="eraser"?"#ffffff":$("penColor").value;ctx.lineWidth=mode==="eraser"?Number($("penSize").value)*7:Number($("penSize").value);ctx.stroke();lastPoint=p;answers[current]={value:canvas.toDataURL("image/jpeg",0.65),display:"手書き回答あり"};renderNav()};const stop=()=>{drawing=false;lastPoint=null};canvas.onpointerup=stop;canvas.onpointercancel=stop}
 renderNav()}
 function renderNav(){$("questionNav").innerHTML="";questions.forEach((q,i)=>{const b=document.createElement("button");b.textContent=String(i+1);b.className=i===current?"active": "secondary";if(answered(i))b.style.outline="2px solid #93c5fd";b.onclick=()=>{current=i;renderQuestion()};$("questionNav").append(b)})}
 $("prevBtn").onclick=()=>{if(current>0){current--;renderQuestion()}};$("nextBtn").onclick=()=>{if(current<questions.length-1){current++;renderQuestion()}};$("submitBtn").onclick=()=>finishTest(false);
-function finishTest(auto){if(submitted)return;if(!auto&&!confirm("回答を提出します。提出後は変更できません。よろしいですか？"))return;submitted=true;clearInterval(timerId);let score=0,choiceTotal=0;const saved=questions.map((q,i)=>{let display=answers[i].display||"未回答";if(q.type==="選択問題"){choiceTotal+=10;if(Number(answers[i].value)===q.correct)score+=10;display=answers[i].value===""?"未回答":q.choices[Number(answers[i].value)]}return{type:q.type,value:answers[i].value,display,correct:q.type==="選択問題"?q.correct===Number(answers[i].value):null}});const record={user:currentUser.id,date:new Date().toLocaleString("ja-JP"),score,choiceTotal,answers:saved};results.push(record);persist();show("resultScreen");$("scoreText").textContent=`選択問題の得点：${score} / ${choiceTotal}点　｜　${auto?"時間切れにより自動提出されました。":"提出が完了しました。"}`;$("resultDetails").innerHTML=saved.map((a,i)=>`<div class="item"><b>第${i+1}問（${escapeHTML(a.type)}）</b><p>${a.type==="手書き問題"?(a.value?`<img src="${a.value}" alt="手書き回答" style="max-width:100%;max-height:220px">`:"未回答"):escapeHTML(a.display)}</p>${a.type==="選択問題"?`<p class="small">${a.correct?"正解":"不正解"}（正解：${escapeHTML(questions[i].choices[questions[i].correct])}）</p>`:""}</div>`).join("")+`<p class="hint">記述問題・手書き問題は管理者画面の「成績・提出物」から確認できます。</p>`}
+async function finishTest(auto){
+  if(submitted)return;
+  if(!auto&&!confirm("回答を提出します。提出後は変更できません。よろしいですか？"))return;
+  submitted=true;clearInterval(timerId);
+  let score=0,choiceTotal=0;
+  const saved=questions.map((q,i)=>{
+    let display=answers[i].display||"未回答";
+    if(q.type==="選択問題"){
+      choiceTotal+=10;
+      if(Number(answers[i].value)===q.correct)score+=10;
+      display=answers[i].value===""?"未回答":q.choices[Number(answers[i].value)];
+    }
+    return{type:q.type,value:answers[i].value,display,correct:q.type==="選択問題"?q.correct===Number(answers[i].value):null};
+  });
+  const record={user:currentUser.id,uid:currentUser.uid,date:new Date().toLocaleString("ja-JP"),score,choiceTotal,answers:saved,createdAt:serverTimestamp()};
+  try{
+    await addDoc(collection(db,"results"),record);
+    show("resultScreen");
+    $("scoreText").textContent=`選択問題の得点：${score} / ${choiceTotal}点　｜　${auto?"時間切れにより自動提出されました。":"提出が完了しました。"}`;
+    $("resultDetails").innerHTML=saved.map((a,i)=>`<div class="item"><b>第${i+1}問（${escapeHTML(a.type)}）</b><p>${a.type==="手書き問題"?(a.value?`<img src="${a.value}" alt="手書き回答" style="max-width:100%;max-height:220px">`:"未回答"):escapeHTML(a.display)}</p>${a.type==="選択問題"?`<p class="small">${a.correct?"正解":"不正解"}（正解：${escapeHTML(questions[i].choices[questions[i].correct])}）</p>`:""}</div>`).join("")+`<p class="hint">記述問題・手書き問題は管理者画面の「成績・提出物」から確認できます。</p>`;
+  }catch(error){
+    console.error(error);
+    submitted=false;
+    alert("提出内容を保存できませんでした。通信状態とFirestoreのルールを確認してください。");
+  }
+}
 </script></body></html>
