@@ -161,7 +161,8 @@ $("loginForm").addEventListener("submit",async e=>{
     }
   }catch(error){
     console.error(error);
-    $("loginError").textContent="ログインできませんでした。ログインID・パスワード、Firebaseの登録内容を確認してください。";
+   $("loginError").textContent =
+  "エラー：" + error.code + " / " + error.message;
   }
 });
 
