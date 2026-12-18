@@ -46,6 +46,8 @@ button.secondary{background:#e8eef6;color:#24364b}button.danger{background:#b423
 <div class="topline"><div><span class="pill">管理者ページ</span><h1 style="margin-top:10px">管理者ダッシュボード</h1></div><button class="secondary" id="adminLogout">ログアウト</button></div>
 <div class="tabs"><button class="active" data-tab="questionsTab">問題管理</button><button class="secondary" data-tab="usersTab">受験者管理</button><button class="secondary" data-tab="resultsTab">成績・提出物</button></div>
 <section id="questionsTab" class="card">
+<h2>受験時間の設定</h2><p class="small">受験者がテストを開始してからの制限時間を設定します。</p><div class="row"><div style="flex:1;min-width:180px"><label for="testDuration">制限時間（分）</label><input id="testDuration" type="number" min="1" max="300" value="20"></div><button id="saveDuration" style="align-self:end">時間を保存</button></div><p id="durationStatus" class="small" aria-live="polite"></p>
+<hr style="border:0;border-top:1px solid var(--line);margin:22px 0">
 <h2>問題の作成・管理</h2><p class="small">問題を追加すると、受験者のテストに反映されます。</p>
 <label>問題形式</label><select id="newType"><option value="選択問題">選択問題</option><option value="記述問題">記述問題</option><option value="手書き問題">手書き問題</option></select>
 <label>問題文</label><textarea id="newText" placeholder="例：次の計算を解きなさい。"></textarea>
@@ -84,7 +86,7 @@ button.secondary{background:#e8eef6;color:#24364b}button.danger{background:#b423
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js";
 import { getAuth, signInWithEmailAndPassword, signOut } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-auth.js";
 import {
-  getFirestore, collection, getDocs, doc, setDoc, deleteDoc,
+  getFirestore, collection, getDocs, getDoc, doc, setDoc, deleteDoc,
   serverTimestamp, query, where, limit
 } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore.js";
 
@@ -108,7 +110,7 @@ const DEFAULT_QUESTIONS=[
 {id:3,type:"手書き問題",text:"次の計算を解き、途中式も書いてください。　2x + 5 = 15"}
 ];
 let users=[],questions=DEFAULT_QUESTIONS.map(q=>({...q})),results=[];
-let currentUser=null,answers=[],current=0,remaining=1200,timerId=null,submitted=false,alreadyTaken=false,canvas,ctx,drawing=false,lastPoint=null;
+let currentUser=null,answers=[],current=0,remaining=1200,testDurationMinutes=20,timerId=null,submitted=false,alreadyTaken=false,canvas,ctx,drawing=false,lastPoint=null;
 
 function show(id){["loginScreen","adminScreen","introScreen","testScreen","resultScreen"].forEach(x=>$(x).classList.toggle("hidden",x!==id))}
 function escapeHTML(s){return String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
@@ -122,6 +124,15 @@ async function loadQuestions(){
     }
     questions=DEFAULT_QUESTIONS.map(q=>({...q,id:String(q.id)}));
   }
+}
+async function loadTestSettings(){
+  const settingSnap=await getDoc(doc(db,"settings","test"));
+  testDurationMinutes=settingSnap.exists()?Number(settingSnap.data().durationMinutes)||20:20;
+  return testDurationMinutes;
+}
+async function saveTestSettings(minutes){
+  await setDoc(doc(db,"settings","test"),{durationMinutes:minutes,updatedAt:serverTimestamp()});
+  testDurationMinutes=minutes;
 }
 async function loadResults(){
   const snap=await getDocs(collection(db,"results"));
@@ -177,6 +188,9 @@ async function saveQuestion(q){
 async function refreshAdmin(){
   await loadQuestions();
   await loadResults();
+  await loadTestSettings();
+  $("testDuration").value=testDurationMinutes;
+  $("durationStatus").textContent=`現在の制限時間：${testDurationMinutes}分` ;
   renderAdmin();
 }
 
@@ -200,9 +214,10 @@ $("loginForm").addEventListener("submit",async e=>{
       await refreshAdmin();
     }else{
       await loadQuestions();
+      await loadTestSettings();
       alreadyTaken=await hasAlreadyTaken(currentUser.uid);
       $("welcome").textContent=currentUser.id+" さん";
-      $("testInfo").textContent=`全${questions.length}問／制限時間20分`;
+      $("testInfo").textContent=`全${questions.length}問／制限時間${testDurationMinutes}分`;
       $("studentStatus").classList.toggle("hidden",!alreadyTaken);
       $("studentStatus").textContent=alreadyTaken?"このアカウントは受験済みです。再受験はできません。":"まだ受験していません。下のボタンから開始してください。";
       $("startBtn").disabled=alreadyTaken;
@@ -223,6 +238,18 @@ async function logout(){
   $("loginPass").value="";
   show("loginScreen");
 }
+$("saveDuration").onclick=async()=>{
+  const minutes=Number($("testDuration").value);
+  if(!Number.isInteger(minutes)||minutes<1||minutes>300){alert("制限時間は1～300分の整数で入力してください。");return;}
+  try{
+    await saveTestSettings(minutes);
+    $("durationStatus").textContent=`制限時間を${minutes}分に保存しました。`;
+    alert("受験時間を保存しました。次回の受験から反映されます。");
+  }catch(error){
+    console.error(error);
+    alert("時間を保存できませんでした。Firestoreのルールに settings の許可を追加してください。");
+  }
+};
 $("adminLogout").onclick=logout;
 $("studentLogout").onclick=logout;
 $("backLoginBtn").onclick=logout;
@@ -297,7 +324,7 @@ $("startBtn").onclick=async()=>{
   // 開始直前にも提出済みか再確認
   try{alreadyTaken=await hasAlreadyTaken(currentUser.uid);}catch(error){console.error(error);alert("受験状況を確認できません。通信状態とFirestoreルールを確認してください。");return;}
   if(alreadyTaken){$("studentStatus").textContent="このアカウントは受験済みです。再受験はできません。";$("studentStatus").classList.remove("hidden");$("startBtn").disabled=true;$("startBtn").textContent="受験済み（再受験できません）";return;}
-  answers=questions.map(()=>({value:"",display:""}));current=0;remaining=1200;submitted=false;show("testScreen");renderQuestion();startTimer();
+  answers=questions.map(()=>({value:"",display:""}));current=0;remaining=testDurationMinutes*60;submitted=false;show("testScreen");renderQuestion();startTimer();
 };
 function startTimer(){clearInterval(timerId);updateTimer();timerId=setInterval(()=>{remaining--;updateTimer();if(remaining<=0){clearInterval(timerId);finishTest(true)}},1000)}
 function updateTimer(){$("timer").textContent=String(Math.floor(remaining/60)).padStart(2,"0")+":"+String(remaining%60).padStart(2,"0")}
