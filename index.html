@@ -70,7 +70,7 @@ button.secondary{background:#e8eef6;color:#24364b}button.danger{background:#b423
 <section id="introScreen" class="card hidden">
 <div class="topline"><span class="pill">受験者ページ</span><span id="welcome"></span><button class="secondary" id="studentLogout">ログアウト</button></div>
 <h1>確認テスト</h1><p class="sub" id="testInfo"></p><div class="hint">手書き問題は白い欄の上でマウスをドラッグして書いてください。提出後、同じアカウントで再受験することはできません。</div>
-<p id="studentStatus" class="hint hidden"></p>
+<p id="studentStatus" class="hint hidden"></p><div id="studentResult" class="item hidden"></div>
 <button id="startBtn" class="full">テストを開始する</button>
 </section>
 <section id="testScreen" class="hidden">
@@ -137,6 +137,23 @@ async function saveTestSettings(minutes){
 async function loadResults(){
   const snap=await getDocs(collection(db,"results"));
   results=snap.docs.map(d=>({...d.data(),id:d.id}));
+}
+async function loadOwnResult(uid){
+  const snap=await getDoc(doc(db,"results",uid));
+  return snap.exists()?{...snap.data(),id:snap.id}:null;
+}
+function renderStudentResult(r){
+  const box=$("studentResult");
+  if(!r){box.classList.add("hidden");box.innerHTML="";return;}
+  box.classList.remove("hidden");
+  const manualMax=(r.answers||[]).filter(a=>a.type!=="選択問題").length*10;
+  const totalMax=(Number(r.choiceTotal)||0)+manualMax;
+  if(!r.graded){
+    box.innerHTML=`<h3>提出済みのテスト</h3><p>提出日：${escapeHTML(r.date||"")}</p><p>選択問題の得点：${Number(r.score)||0} / ${Number(r.choiceTotal)||0}点</p><p class="hint">記述・手書き問題は、現在管理者が採点中です。採点が完了したら、もう一度ログインすると結果を確認できます。</p>`;
+    return;
+  }
+  const total=Number(r.score||0)+Number(r.manualScore||0);
+  box.innerHTML=`<h3>採点結果</h3><p>提出日：${escapeHTML(r.date||"")}</p><p>選択問題：${Number(r.score)||0} / ${Number(r.choiceTotal)||0}点</p><p>記述・手書き問題：${Number(r.manualScore)||0} / ${manualMax}点</p><h2>合計：${total} / ${totalMax}点</h2><p><b>先生からのコメント</b></p><p>${escapeHTML(r.feedback||"コメントはありません。").replace(/\n/g,"<br>")}</p>`;
 }
 
 async function hasAlreadyTaken(uid){
@@ -216,6 +233,8 @@ $("loginForm").addEventListener("submit",async e=>{
       await loadQuestions();
       await loadTestSettings();
       alreadyTaken=await hasAlreadyTaken(currentUser.uid);
+      const ownResult=alreadyTaken?await loadOwnResult(currentUser.uid):null;
+      renderStudentResult(ownResult);
       $("welcome").textContent=currentUser.id+" さん";
       $("testInfo").textContent=`全${questions.length}問／制限時間${testDurationMinutes}分`;
       $("studentStatus").classList.toggle("hidden",!alreadyTaken);
@@ -310,12 +329,39 @@ function renderResults(){
   const box=$("resultList");
   if(!results.length){box.innerHTML="<p>まだ提出されたテストはありません。</p>";return;}
   box.innerHTML=results.slice().reverse().map((r,idx)=>{
+    const writtenCount=(r.answers||[]).filter(a=>a.type!=="選択問題").length;
+    const manualMax=writtenCount*10;
     const answerHtml=(r.answers||[]).map((a,i)=>{
       const content=a.type==="手書き問題"?(a.value?`<img src="${a.value}" alt="手書き回答">`:"未回答"):escapeHTML(a.display||"未回答");
-      return `<div class="result-row"><b>${i+1}. ${escapeHTML(a.type)}</b><p>${content}</p></div>`;
+      const answerMark=a.type==="選択問題"?`<p class="small">${a.correct?"正解":"不正解"}</p>`:"";
+      return `<div class="result-row"><b>${i+1}. ${escapeHTML(a.type)}</b><p>${content}</p>${answerMark}</div>`;
     }).join("");
-    return `<div class="item"><b>${escapeHTML(r.user||"受験者")}　${escapeHTML(r.date||"")}</b><p>選択問題の得点：${r.score}点 / ${r.choiceTotal}点</p><div class="small">提出番号：${results.length-idx}</div>${answerHtml}</div>`;
+    return `<div class="item"><b>${escapeHTML(r.user||"受験者")}　${escapeHTML(r.date||"")}</b><p>選択問題の得点：${Number(r.score)||0}点 / ${Number(r.choiceTotal)||0}点</p><p class="small">${r.graded?"採点済み":"未採点"}　提出ID：${escapeHTML(r.id)}</p>${answerHtml}<hr style="border:0;border-top:1px solid var(--line);margin:14px 0"><h3>記述・手書き問題の採点</h3><p class="small">記述・手書き問題は1問10点として、合計0～${manualMax}点で入力してください。</p><label>記述・手書き問題の得点</label><input type="number" min="0" max="${manualMax}" step="1" id="manualScore-${escapeHTML(r.id)}" value="${Number(r.manualScore)||0}"><label>受験者へのコメント</label><textarea id="feedback-${escapeHTML(r.id)}" placeholder="良かった点や、改善してほしい点など">${escapeHTML(r.feedback||"")}</textarea><div class="row" style="margin-top:10px"><button class="green" data-grade="${escapeHTML(r.id)}">採点結果を保存</button><button class="danger" data-delete-result="${escapeHTML(r.id)}">提出記録を削除</button></div></div>`;
   }).join("");
+  box.querySelectorAll("[data-grade]").forEach(b=>b.onclick=async()=>{
+    const id=b.dataset.grade;
+    const r=results.find(x=>x.id===id);
+    const writtenCount=(r?.answers||[]).filter(a=>a.type!=="選択問題").length;
+    const max=writtenCount*10;
+    const input=$("manualScore-"+id);
+    const manualScore=Number(input.value);
+    const feedback=$("feedback-"+id).value.trim();
+    if(!Number.isInteger(manualScore)||manualScore<0||manualScore>max){alert(`得点は0～${max}点の整数で入力してください。`);return;}
+    try{
+      await setDoc(doc(db,"results",id),{manualScore,feedback,graded:true,gradedAt:serverTimestamp()},{merge:true});
+      await loadResults();renderResults();alert("採点結果を保存しました。受験者は次回ログイン時に確認できます。");
+    }catch(error){console.error(error);alert("採点結果を保存できませんでした。Firestoreルールを確認してください。");}
+  });
+  box.querySelectorAll("[data-delete-result]").forEach(b=>b.onclick=async()=>{
+    const id=b.dataset.deleteResult;
+    const r=results.find(x=>x.id===id);
+    if(!confirm(`${r?.user||"この受験者"}の提出記録と採点結果を削除しますか？\n削除すると、この受験者は再受験できるようになります。`))return;
+    try{
+      await deleteDoc(doc(db,"results",id));
+      results=results.filter(x=>x.id!==id);renderResults();
+      alert("提出記録を削除しました。受験者は再受験できます。");
+    }catch(error){console.error(error);alert("削除できませんでした。Firestoreルールを確認してください。");}
+  });
 }
 
 $("startBtn").onclick=async()=>{
